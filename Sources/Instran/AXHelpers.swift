@@ -44,6 +44,19 @@ enum AX {
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     }
 
+    /// アプリの手前のウインドウのタイトル（ブラウザなら開いているタブの題）。
+    static func focusedWindowTitle(pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        if let w = attr(app, kAXFocusedWindowAttribute as String),
+           let t = string(w as! AXUIElement, kAXTitleAttribute as String), !t.isEmpty { return t }
+        // AX で取れないとき：ウインドウ一覧の名前（画面収録の許可があるときだけ入っている）。手前から順に並ぶ
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in list where (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
+            if let name = w[kCGWindowName as String] as? String, !name.isEmpty { return name }
+        }
+        return nil
+    }
+
     static func makeRange(_ r: Range<Int>) -> AXValue? {
         var cf = CFRange(location: r.lowerBound, length: r.count)
         return AXValueCreate(.cfRange, &cf)

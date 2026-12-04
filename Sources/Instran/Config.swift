@@ -83,6 +83,8 @@ struct Config: Codable, Equatable {
     var sendAfterBundleIds: [String] = []
     /// キャンバス上で文字を編集するアプリ（Figma 等）。文字の編集中なら、選択・全文とも貼り付けで置き換える
     var canvasEditBundleIds: [String] = ["com.figma.Desktop"]
+    /// ウインドウ（ブラウザのタブ）の題がこれで終わるときも canvasEditBundleIds と同じ扱い（ブラウザ版 Figma）
+    var canvasEditTitleSuffixes: [String] = ["– Figma", "- Figma"]
     /// true のときだけ v1 の「確定(Return)＋待ち時間で自動翻訳」を動かす
     var autoOnPause: Bool = false
 
@@ -124,6 +126,7 @@ struct Config: Codable, Equatable {
         translateKey = try c.decodeIfPresent(String.self, forKey: .translateKey) ?? d.translateKey
         sendAfterBundleIds = try c.decodeIfPresent([String].self, forKey: .sendAfterBundleIds) ?? d.sendAfterBundleIds
         canvasEditBundleIds = try c.decodeIfPresent([String].self, forKey: .canvasEditBundleIds) ?? d.canvasEditBundleIds
+        canvasEditTitleSuffixes = try c.decodeIfPresent([String].self, forKey: .canvasEditTitleSuffixes) ?? d.canvasEditTitleSuffixes
         autoOnPause = try c.decodeIfPresent(Bool.self, forKey: .autoOnPause) ?? d.autoOnPause
         nativeLanguage = try c.decodeIfPresent(String.self, forKey: .nativeLanguage) ?? d.nativeLanguage
         targetLanguage = try c.decodeIfPresent(String.self, forKey: .targetLanguage) ?? d.targetLanguage

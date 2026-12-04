@@ -324,9 +324,14 @@ extension AutoWriter {
         let cfg = ConfigStore.shared.config
         let pair = LangPair(cfg)
         let t0 = Date()
+        // 翻訳できなかったときにキーをアプリへ渡すと、Return 系のキーでは未翻訳のまま送信されてしまう（12/4 Figma のコメントで発生）。
+        // キーを渡すのは「もう相手の言語になっている（＝もう一度押して送る）」と「パスワード欄」のときだけ。
+        // それ以外はキーを飲み込み、反応したことが分かるよう短い字幕を出す。
+        let elForNotice = AX.focusedElement()
         func passThrough(_ why: String) {
             Log.write("translateKey: branch=passthrough reason=\(why)")
-            key(keyCode, flags: flags)
+            if Self.keyPassesThrough(why) { key(keyCode, flags: flags); return }
+            Task { await self.showNotice("翻訳する文が見つかりませんでした", el: elForNotice) }
         }
         guard AXIsProcessTrusted() else { passThrough("not-trusted"); return }
 
@@ -349,13 +354,16 @@ extension AutoWriter {
         // Figmaのキャンバス等で ⌘A→貼り付け に進むと全レイヤーを置き換えかねない
         // キャンバスで文字を編集するアプリ（Figma 等）は AX の入力欄の見え方が当てにならない
         // （隠れた要素が入力欄に見え、中身もキャンバスの文字と一致しない）ので、AX は使わずクリップボードで判断する
+        // ブラウザ版の Figma も同じ扱い（タブの題が「〇〇 – Figma」）。12/4 本人がブラウザ版のコメント欄で使った
+        let windowTitle = pid.flatMap { AX.focusedWindowTitle(pid: $0) } ?? ""
         let canvasApp = cfg.canvasEditBundleIds.contains(bid)
+            || cfg.canvasEditTitleSuffixes.contains(where: { !$0.isEmpty && windowTitle.contains($0) }) // Chrome は題の後ろにプロフィール名等が付くことがある
         let inInput = isTextField && !canvasApp
         // Figma は文字の編集中だけフォーカスが AXTextArea になる（キャンバスでは AXGroup）。
         // 編集中の文字をコピーしてもレイヤーと同じ (figmeta) が付くので、コピーの中身では見分けられない（12/4 実測）
         let canvasEditing = canvasApp && role == "AXTextArea"
         let singleLine = ["AXTextField", "AXSearchField", "AXComboBox"].contains(role)
-        Log.write("translateKey: focus role=\(role.isEmpty ? "none" : role) textField=\(isTextField) clipboardApp=\(clipboardAllowed) canvasApp=\(canvasApp)")
+        Log.write("translateKey: focus role=\(role.isEmpty ? "none" : role) textField=\(isTextField) clipboardApp=\(clipboardAllowed) canvasApp=\(canvasApp) app=\(bid) titleRead=\(!windowTitle.isEmpty)")
 
         // 1) 選択の有無
         var probe: Probe = canvasApp ? .unknown : Self.axSelection(focused)
@@ -365,7 +373,7 @@ extension AutoWriter {
         if case .unknown = probe {
             let info = await clipboardCopyInfo(selectAll: false)
             probe = info.map { .text($0.text, viaAX: false) } ?? .none
-            canvasTextSelection = canvasEditing && info != nil
+            canvasTextSelection = canvasApp && info != nil && (canvasEditing || info?.objectCopy == false) // 編集中の文字か、コメント欄などレイヤーでない文字
             Log.write("translateKey: selection probe via clipboard -> \(info == nil ? "none" : "text") canvasText=\(canvasTextSelection)")
         }
         guard gen == generation.value else { Log.write("translateKey: superseded"); return }
@@ -416,6 +424,12 @@ extension AutoWriter {
         // （Figma のキャンバス等で ⌘A→貼り付けに進むと全レイヤーを置き換えかねない）。
         if canvasEditing {
             await canvasReplaceAll(gen: gen, pair: pair, cfg: cfg, focused: focused, keyCode: keyCode, flags: flags, t0: t0)
+            return
+        }
+        // AX で中が見えない（ブラウザ版 Figma の Chrome など）ときは、⌘A→⌘C で中身を見て決める。
+        // レイヤーがコピーされた（＝キャンバス）なら Esc で全選択を解いて何もしない。コメント欄など文字だけなら置き換える
+        if canvasApp && role.isEmpty {
+            await canvasReplaceAll(gen: gen, pair: pair, cfg: cfg, focused: focused, keyCode: keyCode, flags: flags, t0: t0, rejectObjects: true)
             return
         }
         guard inInput else { passThrough("no-selection-not-input"); return }
@@ -470,11 +484,16 @@ extension AutoWriter {
 
     /// キャンバスで文字を編集するアプリで、文字の編集中・選択なし → ⌘A→⌘C。
     /// 編集中の ⌘A はその文字だけを選ぶので、貼り付けで置き換える。編集中でなければここには来ない（⌘A で全レイヤーを選ばないため）。
-    fileprivate func canvasReplaceAll(gen: Int, pair: LangPair, cfg: Config, focused: AXUIElement?, keyCode: Int, flags: CGEventFlags, t0: Date) async {
+    fileprivate func canvasReplaceAll(gen: Int, pair: LangPair, cfg: Config, focused: AXUIElement?, keyCode: Int, flags: CGEventFlags, t0: Date, rejectObjects: Bool = false) async {
         guard let info = await clipboardCopyInfo(selectAll: true) else {
-            key(kVK_RightArrow, flags: [])
+            key(rejectObjects ? kVK_Escape : kVK_RightArrow, flags: [])
             Log.write("translateKey: branch=passthrough reason=canvas-all-empty")
-            key(keyCode, flags: flags); return
+            await showNotice("翻訳する文が見つかりませんでした", el: focused); return
+        }
+        if rejectObjects && info.objectCopy {
+            key(kVK_Escape, flags: []) // ⌘A で全レイヤーが選ばれたのを解く
+            Log.write("translateKey: branch=passthrough reason=canvas-not-editing-text")
+            await showNotice("翻訳する文が見つかりませんでした", el: focused); return
         }
         let all = info.text
         guard containsNativeParagraph(all, isNative: pair.isNative) else {
@@ -615,6 +634,26 @@ extension AutoWriter {
         let anchor = Self.caretPoint(el: el, range: el.flatMap { AX.range($0, kAXSelectedTextRangeAttribute as String) })
         await MainActor.run {
             SubtitlePanel.shared.show("翻訳できませんでした", near: anchor ?? NSEvent.mouseLocation)
+            self.ownSubtitleVisible = true
+            self.subtitleToken += 1
+            let tok = self.subtitleToken
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, self.subtitleToken == tok else { return }
+                self.hideOwnSubtitle()
+            }
+        }
+    }
+
+    /// 翻訳キーをアプリへ渡してよい場合（それ以外は飲み込む）。
+    static func keyPassesThrough(_ why: String) -> Bool {
+        ["input-has-no-native-language", "clipboard-all-no-native-language", "canvas-all-no-native-language", "secure-field"].contains(why)
+    }
+
+    /// 翻訳しなかったことを短い字幕で知らせる。
+    fileprivate func showNotice(_ text: String, el: AXUIElement?) async {
+        let anchor = Self.caretPoint(el: el, range: el.flatMap { AX.range($0, kAXSelectedTextRangeAttribute as String) })
+        await MainActor.run {
+            SubtitlePanel.shared.show(text, near: anchor ?? NSEvent.mouseLocation)
             self.ownSubtitleVisible = true
             self.subtitleToken += 1
             let tok = self.subtitleToken

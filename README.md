@@ -78,7 +78,8 @@ If there is nothing to translate, the translate key is passed through to the app
 
 ## Known limitations
 
-- Figma: while you are editing a text layer, the selection (or the whole layer) is replaced. On the canvas itself (a selected layer, not in text editing) the selection is only shown as a subtitle. Other non-text-field surfaces behave the same way. Select-all and whole-field replacement happen only in real text fields and Figma text editing.
+- When there is nothing to translate, the translate key is not passed on to the app, so a message is not sent by mistake. A short notice appears instead. The key is passed on only when the text is already in the other person's language (press again to send) or in a password field.
+- Figma (the desktop app, or figma.com in a browser): while you are editing a text layer or a comment, the selection (or the whole layer) is replaced. On the canvas itself (a selected layer, not in text editing) the selection is only shown as a subtitle. Other non-text-field surfaces behave the same way. Select-all and whole-field replacement happen only in real text fields and Figma text editing.
 - Electron apps and others that do not accept writes through the Accessibility API are handled by paste through the clipboard (the clipboard is restored afterwards).
 - Language detection can be wrong for very short text.
 - Apple engine: on-device translation takes about 0.5 seconds per sentence, and about 1.5 seconds the first time.

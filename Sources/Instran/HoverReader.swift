@@ -80,8 +80,8 @@ final class HoverReader: @unchecked Sendable {
         }
         // 自分の言語以外の文だけ、自分の言語で字幕にする（自分の言語・判定不能は何もしない）
         let pair = LangPair()
-        guard let src = text?.trimmingCharacters(in: .whitespacesAndNewlines) else { Log.write("hover: skip (no text \(path))"); return }
-        guard isHoverCandidate(src) else { Log.write("hover: skip (not candidate \(path) chars=\(src.count))"); return }
+        guard let src = text?.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        guard isHoverCandidate(src) else { return }
         guard case .toNative(let from) = translationPlan(for: pair.classify(src), target: pair.target) else { return }
         let cacheKey = "\(from)>\(pair.native)|\(src)"
         let result: String
