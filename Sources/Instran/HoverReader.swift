@@ -36,6 +36,7 @@ final class HoverReader: @unchecked Sendable {
         token += 1
         shownAt = nil
         SubtitlePanel.shared.hide()
+        SourceHighlight.shared.hide()
     }
 
     private func tick() {
@@ -66,15 +67,22 @@ final class HoverReader: @unchecked Sendable {
     private func read(at q: CGPoint, cocoa: NSPoint, token myToken: Int, ocr: Bool, prompt: Bool) async {
         let t0 = Date()
         var path = "hover-ax"
-        var text = Self.textFromAX(at: q)
-        if text == nil, ocr {
-            text = await OCR.paragraph(atQuartz: q, prompt: prompt)
+        let ax = Self.textFromAX(at: q)
+        var text = ax?.text
+        var rects: [CGRect] = ax?.rect.map { [$0] } ?? []
+        // AX で取れた文字が短すぎる等で使えないとき（画像の代替テキスト等）も、画面の文字読み取りに回す
+        let axUsable = text.map { isHoverCandidate($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? false
+        if !axUsable, ocr {
+            let o = await OCR.paragraphWithRects(atQuartz: q, prompt: prompt)
+            text = o?.text
+            rects = o?.rects ?? []
             path = "hover-ocr"
         }
         // 自分の言語以外の文だけ、自分の言語で字幕にする（自分の言語・判定不能は何もしない）
         let pair = LangPair()
-        guard let src = text?.trimmingCharacters(in: .whitespacesAndNewlines), isHoverCandidate(src),
-              case .toNative(let from) = translationPlan(for: pair.classify(src), target: pair.target) else { return }
+        guard let src = text?.trimmingCharacters(in: .whitespacesAndNewlines) else { Log.write("hover: skip (no text \(path))"); return }
+        guard isHoverCandidate(src) else { Log.write("hover: skip (not candidate \(path) chars=\(src.count))"); return }
+        guard case .toNative(let from) = translationPlan(for: pair.classify(src), target: pair.target) else { return }
         let cacheKey = "\(from)>\(pair.native)|\(src)"
         let result: String
         if cacheKey == lastText, let r = lastResult { result = r }
@@ -85,16 +93,18 @@ final class HoverReader: @unchecked Sendable {
         }
         let ms = Int(Date().timeIntervalSince(t0) * 1000)
         Log.translation(direction: pair.backward(from: from), chars: src.count, ms: ms, path: path)
+        let shownRects = rects
         await MainActor.run {
             guard myToken == self.token, !result.isEmpty else { Log.write("hover: stale (mouse moved)"); return }
             Log.write("hover: shown")
             self.shownAt = cocoa
             SubtitlePanel.shared.show(result, near: cocoa)
+            SourceHighlight.shared.show(quartzRects: shownRects)
         }
     }
 
-    /// カーソル下の要素から文字を取る。
-    static func textFromAX(at q: CGPoint) -> String? {
+    /// カーソル下の要素から文字を取る。rect は訳す範囲の位置（Quartz・グローバル）。取れなければ nil。
+    static func textFromAX(at q: CGPoint) -> (text: String, rect: CGRect?)? {
         let sys = AXUIElementCreateSystemWide()
         var el: AXUIElement?
         guard AXUIElementCopyElementAtPosition(sys, Float(q.x), Float(q.y), &el) == .success, let el else { return nil }
@@ -110,14 +120,42 @@ final class HoverReader: @unchecked Sendable {
             }
         }
         if let value = AX.string(el, kAXValueAttribute as String), !value.isEmpty {
-            if let i = idx { return paragraph(in: value, atUTF16Index: i) }
-            return excerpt(value, limit: 1500)
+            let limit = 1500
+            let r = idx.map { paragraphRange(in: value, atUTF16Index: $0, limit: limit) }
+                ?? (0..<min(value.utf16.count, limit))
+            let text = String(decoding: Array(value.utf16)[r], as: UTF16.self)
+            return (text, boundsForRange(el, r) ?? elementFrame(el))
         }
         for name in [kAXTitleAttribute, kAXDescriptionAttribute] {
             if let s = AX.string(el, name as String), !s.trimmingCharacters(in: .whitespaces).isEmpty {
-                return excerpt(s, limit: 1500)
+                return (excerpt(s, limit: 1500), elementFrame(el))
             }
         }
         return nil
+    }
+
+    /// 文字の範囲が画面のどこにあるか（Quartz・グローバル）。アプリが答えなければ nil。
+    private static func boundsForRange(_ el: AXUIElement, _ r: Range<Int>) -> CGRect? {
+        var cf = CFRange(location: r.lowerBound, length: r.count)
+        guard let rv = AXValueCreate(.cfRange, &cf) else { return nil }
+        var out: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(el, kAXBoundsForRangeParameterizedAttribute as CFString, rv, &out) == .success,
+              let o = out, CFGetTypeID(o) == AXValueGetTypeID() else { return nil }
+        var rect = CGRect.zero
+        guard AXValueGetValue(o as! AXValue, .cgRect, &rect), rect.width > 1, rect.height > 1 else { return nil }
+        return rect
+    }
+
+    /// 要素の外枠（Quartz・グローバル）。
+    private static func elementFrame(_ el: AXUIElement) -> CGRect? {
+        var p: CFTypeRef?, s: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &p) == .success,
+              AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &s) == .success,
+              let p, let s else { return nil }
+        var pt = CGPoint.zero, sz = CGSize.zero
+        AXValueGetValue(p as! AXValue, .cgPoint, &pt)
+        AXValueGetValue(s as! AXValue, .cgSize, &sz)
+        guard sz.width > 1, sz.height > 1 else { return nil }
+        return CGRect(origin: pt, size: sz)
     }
 }

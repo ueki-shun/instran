@@ -347,16 +347,26 @@ extension AutoWriter {
         }
         // 全文置換・⌘A に進んでよいのは文字入力欄だけ（言語判定の結果では広げない）。
         // Figmaのキャンバス等で ⌘A→貼り付け に進むと全レイヤーを置き換えかねない
-        let inInput = isTextField
+        // キャンバスで文字を編集するアプリ（Figma 等）は AX の入力欄の見え方が当てにならない
+        // （隠れた要素が入力欄に見え、中身もキャンバスの文字と一致しない）ので、AX は使わずクリップボードで判断する
+        let canvasApp = cfg.canvasEditBundleIds.contains(bid)
+        let inInput = isTextField && !canvasApp
+        // Figma は文字の編集中だけフォーカスが AXTextArea になる（キャンバスでは AXGroup）。
+        // 編集中の文字をコピーしてもレイヤーと同じ (figmeta) が付くので、コピーの中身では見分けられない（12/4 実測）
+        let canvasEditing = canvasApp && role == "AXTextArea"
         let singleLine = ["AXTextField", "AXSearchField", "AXComboBox"].contains(role)
-        Log.write("translateKey: focus role=\(role.isEmpty ? "none" : role) textField=\(isTextField) clipboardApp=\(clipboardAllowed)")
+        Log.write("translateKey: focus role=\(role.isEmpty ? "none" : role) textField=\(isTextField) clipboardApp=\(clipboardAllowed) canvasApp=\(canvasApp)")
 
         // 1) 選択の有無
-        var probe = Self.axSelection(focused)
+        var probe: Probe = canvasApp ? .unknown : Self.axSelection(focused)
+        // キャンバスで文字を編集するアプリ（Figma 等）で、⌘C で取れたのが文字そのもの（レイヤーではない）なら、
+        // 入力欄と同じく貼り付けで置き換えてよい
+        var canvasTextSelection = false
         if case .unknown = probe {
-            let t = await clipboardCopy(selectAll: false)
-            probe = t.map { .text($0, viaAX: false) } ?? .none
-            Log.write("translateKey: selection probe via clipboard -> \(t == nil ? "none" : "text")")
+            let info = await clipboardCopyInfo(selectAll: false)
+            probe = info.map { .text($0.text, viaAX: false) } ?? .none
+            canvasTextSelection = canvasEditing && info != nil
+            Log.write("translateKey: selection probe via clipboard -> \(info == nil ? "none" : "text") canvasText=\(canvasTextSelection)")
         }
         guard gen == generation.value else { Log.write("translateKey: superseded"); return }
 
@@ -370,7 +380,7 @@ extension AutoWriter {
                         try await TranslationService.shared.translate($0, from: pair.native, to: pair.target)
                     }
                     guard gen == generation.value else { Log.write("translateKey: superseded"); return }
-                    if inInput {
+                    if inInput || canvasTextSelection {
                         let composed = composeReplacement(english: translated, original: sel, mode: cfg.writeMode, singleLine: singleLine)
                         let route = await replaceSelection(el: viaAX ? focused : nil, composed: composed)
                         Log.write("translateKey: branch=selection-native-replace route=\(route)")
@@ -404,6 +414,10 @@ extension AutoWriter {
         // 2) 選択なし → 入力欄の全文。
         // ⚠️ 全文置換・⌘A は「本物の文字入力欄（isTextField）」のときだけ。言語判定の前にここで弾く
         // （Figma のキャンバス等で ⌘A→貼り付けに進むと全レイヤーを置き換えかねない）。
+        if canvasEditing {
+            await canvasReplaceAll(gen: gen, pair: pair, cfg: cfg, focused: focused, keyCode: keyCode, flags: flags, t0: t0)
+            return
+        }
         guard inInput else { passThrough("no-selection-not-input"); return }
         if let el = focused, let value = AX.string(el, kAXValueAttribute as String) {
             // 自分の言語の段落がひとつも無ければ何もしない（すでに相手の言語ならキーは素通し）
@@ -454,6 +468,35 @@ extension AutoWriter {
         }
     }
 
+    /// キャンバスで文字を編集するアプリで、文字の編集中・選択なし → ⌘A→⌘C。
+    /// 編集中の ⌘A はその文字だけを選ぶので、貼り付けで置き換える。編集中でなければここには来ない（⌘A で全レイヤーを選ばないため）。
+    fileprivate func canvasReplaceAll(gen: Int, pair: LangPair, cfg: Config, focused: AXUIElement?, keyCode: Int, flags: CGEventFlags, t0: Date) async {
+        guard let info = await clipboardCopyInfo(selectAll: true) else {
+            key(kVK_RightArrow, flags: [])
+            Log.write("translateKey: branch=passthrough reason=canvas-all-empty")
+            key(keyCode, flags: flags); return
+        }
+        let all = info.text
+        guard containsNativeParagraph(all, isNative: pair.isNative) else {
+            key(kVK_RightArrow, flags: []) // ⌘A の選択を畳む
+            Log.write("translateKey: branch=passthrough reason=canvas-all-no-native-language")
+            key(keyCode, flags: flags); return
+        }
+        do {
+            let english = try await translateParagraphs(all, shouldTranslate: pair.isNative) {
+                try await TranslationService.shared.translate($0, from: pair.native, to: pair.target)
+            }
+            guard gen == generation.value else { Log.write("translateKey: superseded"); return }
+            let composed = composeReplacement(english: english, original: all, mode: cfg.writeMode, singleLine: false)
+            await pasteString(composed) // ⌘A の選択（編集中の文字全体）がまだ生きている前提
+            Log.write("translateKey: branch=all-replace route=canvas-clipboard")
+            Log.translation(direction: pair.forward, chars: all.count, ms: Int(Date().timeIntervalSince(t0) * 1000), path: "key-all-canvas")
+        } catch {
+            Log.write("translateKey: translate error \(error.localizedDescription)")
+            await showFailure(el: focused)
+        }
+    }
+
     // MARK: 選択の読み取り
 
     fileprivate static func axSelection(_ el: AXUIElement?) -> Probe {
@@ -469,6 +512,12 @@ extension AutoWriter {
     /// ⌘C（selectAll なら ⌘A→⌘C）で文字を取る。クリップボードは必ず元に戻す。変化が無ければ nil。
     /// selectAll の場合、選択は残す（呼び出し側が貼り付けで使う／畳む）。
     fileprivate func clipboardCopy(selectAll: Bool) async -> String? {
+        await clipboardCopyInfo(selectAll: selectAll)?.text
+    }
+
+    /// clipboardCopy と同じ。加えて「文字でなくオブジェクト（Figma のレイヤー等）をコピーした」かを返す。
+    /// Figma はレイヤーのコピーでも中の文字をプレーンテキストで入れるので、HTML の (figmeta)/(figma) で見分ける。
+    fileprivate func clipboardCopyInfo(selectAll: Bool) async -> (text: String, objectCopy: Bool)? {
         let pb = NSPasteboard.general
         let saved = Self.snapshot(pb)
         defer { Self.restore(pb, saved) }
@@ -483,7 +532,10 @@ extension AutoWriter {
             if pb.changeCount != before { break }
         }
         guard pb.changeCount != before, let text = pb.string(forType: .string), !text.isEmpty else { return nil }
-        return text
+        let html = pb.string(forType: .html) ?? ""
+        let objectCopy = html.contains("(figmeta)") || html.contains("(figma)")
+        Log.write("translateKey: clipboard types=\((pb.types ?? []).map(\.rawValue).joined(separator: ",")) object=\(objectCopy)")
+        return (text, objectCopy)
     }
 
     // MARK: 置換

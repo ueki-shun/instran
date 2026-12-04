@@ -31,11 +31,12 @@ enum EngineID {
 
 /// 翻訳キー。config の文字列 ↔ keyCode と修飾キー（shift なし固定）。
 enum TranslateKey {
-    static let order = ["cmd+return", "opt+return", "ctrl+return", "opt+cmd+t"]
+    static let order = ["cmd+return", "opt+return", "ctrl+return", "ctrl+opt+return", "opt+cmd+t"]
     static func label(_ k: String) -> String {
         switch k {
         case "opt+return": return "⌥Return"
         case "ctrl+return": return "⌃Return"
+        case "ctrl+opt+return": return "⌃⌥Return"
         case "opt+cmd+t": return "⌥⌘T"
         default: return "⌘Return"
         }
@@ -45,6 +46,7 @@ enum TranslateKey {
         switch k {
         case "opt+return": return (kVK_Return, .maskAlternate)
         case "ctrl+return": return (kVK_Return, .maskControl)
+        case "ctrl+opt+return": return (kVK_Return, [.maskControl, .maskAlternate])
         case "opt+cmd+t": return (kVK_ANSI_T, [.maskAlternate, .maskCommand])
         default: return (kVK_Return, .maskCommand)
         }
@@ -75,10 +77,12 @@ struct Config: Codable, Equatable {
     var excludedBundleIds: [String] = []
     /// AXで書けないとき、クリップボード経由で置き換えてよいアプリ（Figma など）
     var clipboardBundleIds: [String] = []
-    /// v2 翻訳キー: "cmd+return" | "opt+return" | "ctrl+return" | "opt+cmd+t"
+    /// v2 翻訳キー: "cmd+return" | "opt+return" | "ctrl+return" | "ctrl+opt+return" | "opt+cmd+t"
     var translateKey: String = "cmd+return"
     /// 全文置換のあと Return を合成して送信するアプリ
     var sendAfterBundleIds: [String] = []
+    /// キャンバス上で文字を編集するアプリ（Figma 等）。文字の編集中なら、選択・全文とも貼り付けで置き換える
+    var canvasEditBundleIds: [String] = ["com.figma.Desktop"]
     /// true のときだけ v1 の「確定(Return)＋待ち時間で自動翻訳」を動かす
     var autoOnPause: Bool = false
 
@@ -119,6 +123,7 @@ struct Config: Codable, Equatable {
         clipboardBundleIds = try c.decodeIfPresent([String].self, forKey: .clipboardBundleIds) ?? d.clipboardBundleIds
         translateKey = try c.decodeIfPresent(String.self, forKey: .translateKey) ?? d.translateKey
         sendAfterBundleIds = try c.decodeIfPresent([String].self, forKey: .sendAfterBundleIds) ?? d.sendAfterBundleIds
+        canvasEditBundleIds = try c.decodeIfPresent([String].self, forKey: .canvasEditBundleIds) ?? d.canvasEditBundleIds
         autoOnPause = try c.decodeIfPresent(Bool.self, forKey: .autoOnPause) ?? d.autoOnPause
         nativeLanguage = try c.decodeIfPresent(String.self, forKey: .nativeLanguage) ?? d.nativeLanguage
         targetLanguage = try c.decodeIfPresent(String.self, forKey: .targetLanguage) ?? d.targetLanguage

@@ -117,7 +117,7 @@ instran/
 - 結論: 「書き終わり」はアプリには分からない。ユーザーが1キーで知らせる
 
 ## 翻訳キー（既定 ⌘Return、メニューで ⌥Return / ⌃Return / ⌥⌘T に変更可）
-config: `"translateKey": "cmd+return" | "opt+return" | "ctrl+return" | "opt+cmd+t"`
+config: `"translateKey": "cmd+return" | "opt+return" | "ctrl+return" | "ctrl+opt+return" | "opt+cmd+t"`
 - EventTap を listenOnly から **defaultTap（横取り可）** に変える。横取りするのは翻訳キーだけで、他のキーは素通しする。自分が合成したイベント（syntheticMarker）は素通しする
 - writeMode が "off"（JA）のときは翻訳キーも素通し（アプリ本来の動作）
 - 押されたら、そのキーは横取りして以下を順に判定:

@@ -4,9 +4,13 @@
 
 A macOS menu bar app that translates in place, in any app.
 
+![Instran in Slack, Notes, TextEdit and Figma](docs/media/demo.gif)
+
+Free and open source. Translation runs on the Mac by default (Apple's built-in Translation), so no API key or account is needed. DeepL, Claude and OpenAI can be chosen instead.
+
 - **Write**: type in your language, press the translate key, and the text in the field is replaced with the translation in the other person's language.
 - **Select**: select any sentence and press the translate key. In a text field the selection is replaced; elsewhere the translation appears as a subtitle.
-- **Read**: rest the mouse pointer on text in another language and a subtitle with the translation appears next to the pointer.
+- **Read**: rest the mouse pointer on text in another language and a subtitle with the translation appears next to the pointer. The part that was translated is outlined, so you can see where it starts and ends.
 
 Your language and the other person's language are set in Settings (default: your system language and English).
 
@@ -65,7 +69,7 @@ With DeepL, Claude and OpenAI, only the text being translated is sent to that co
 
 | Shortcut | Action |
 |---|---|
-| Cmd+Return (default) | Translate. Changeable in Settings to Opt+Return, Ctrl+Return or Opt+Cmd+T |
+| Cmd+Return (default) | Translate. Changeable in Settings to Opt+Return, Ctrl+Return, Ctrl+Opt+Return or Opt+Cmd+T |
 | Opt+Cmd+J | Cycle the write mode: translate / translate + original / off |
 | Opt+Cmd+K | Turn hover subtitles on or off |
 | Cmd+, | Open Settings |
@@ -74,7 +78,7 @@ If there is nothing to translate, the translate key is passed through to the app
 
 ## Known limitations
 
-- Text is not replaced on non-text-field surfaces such as a Figma canvas. A selection there is shown as a subtitle instead. Select-all and whole-field replacement happen only in real text fields.
+- Figma: while you are editing a text layer, the selection (or the whole layer) is replaced. On the canvas itself (a selected layer, not in text editing) the selection is only shown as a subtitle. Other non-text-field surfaces behave the same way. Select-all and whole-field replacement happen only in real text fields and Figma text editing.
 - Electron apps and others that do not accept writes through the Accessibility API are handled by paste through the clipboard (the clipboard is restored afterwards).
 - Language detection can be wrong for very short text.
 - Apple engine: on-device translation takes about 0.5 seconds per sentence, and about 1.5 seconds the first time.

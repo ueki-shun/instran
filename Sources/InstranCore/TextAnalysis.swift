@@ -87,8 +87,14 @@ public func utf16Substring(_ text: String, _ range: Range<Int>) -> String? {
 
 /// 指定UTF-16インデックスを含む段落（改行区切り）。limit 超なら位置周辺だけ。
 public func paragraph(in text: String, atUTF16Index index: Int, limit: Int = 1500) -> String {
+    let r = paragraphRange(in: text, atUTF16Index: index, limit: limit)
+    return String(decoding: Array(text.utf16)[r], as: UTF16.self)
+}
+
+/// paragraph(in:atUTF16Index:) が取り出す範囲（UTF-16 の位置）。訳した範囲を画面で示すのに使う。
+public func paragraphRange(in text: String, atUTF16Index index: Int, limit: Int = 1500) -> Range<Int> {
     let u = Array(text.utf16)
-    guard !u.isEmpty else { return "" }
+    guard !u.isEmpty else { return 0..<0 }
     let idx = max(0, min(index, u.count - 1))
     var s = idx
     while s > 0, u[s - 1] != 10, u[s - 1] != 13 { s -= 1 }
@@ -100,9 +106,9 @@ public func paragraph(in text: String, atUTF16Index index: Int, limit: Int = 150
         var b = min(e, a + limit)
         a = max(s, b - limit)
         b = min(e, a + limit)
-        return String(decoding: u[a..<b], as: UTF16.self)
+        return a..<b
     }
-    return String(decoding: u[s..<e], as: UTF16.self)
+    return s..<e
 }
 
 /// 先頭（または位置周辺）から limit 文字だけ取り出す。
@@ -131,6 +137,13 @@ public struct OCRLine: Equatable {
 /// カーソルに一番近い行と、その上下で行間が近い行をまとめて段落にする。
 /// カーソルが最寄りの行から maxDistance 以上離れていれば nil。
 public func groupOCRParagraph(lines: [OCRLine], cursorX: Double, cursorY: Double, maxDistance: Double = 24) -> String? {
+    groupOCRParagraphLines(lines: lines, cursorX: cursorX, cursorY: cursorY, maxDistance: maxDistance)?
+        .map { $0.text.trimmingCharacters(in: .whitespaces) }
+        .joined(separator: " ")
+}
+
+/// groupOCRParagraph と同じ行のまとまり（訳した行の位置を画面で示すのに使う）。
+public func groupOCRParagraphLines(lines: [OCRLine], cursorX: Double, cursorY: Double, maxDistance: Double = 24) -> [OCRLine]? {
     let sorted = lines.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }.sorted { $0.minY < $1.minY }
     guard !sorted.isEmpty else { return nil }
     func dist(_ l: OCRLine) -> Double {
@@ -151,7 +164,5 @@ public func groupOCRParagraph(lines: [OCRLine], cursorX: Double, cursorY: Double
     var lo = best, hi = best
     while lo > 0, close(sorted[lo - 1], sorted[lo]) { lo -= 1 }
     while hi < sorted.count - 1, close(sorted[hi], sorted[hi + 1]) { hi += 1 }
-    return sorted[lo...hi]
-        .map { $0.text.trimmingCharacters(in: .whitespaces) }
-        .joined(separator: " ")
+    return Array(sorted[lo...hi])
 }

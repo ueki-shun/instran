@@ -9,6 +9,11 @@ enum OCR {
 
     /// mouse は左上原点のグローバル座標（Quartz）。
     static func paragraph(atQuartz mouse: CGPoint, prompt: Bool) async -> String? {
+        await paragraphWithRects(atQuartz: mouse, prompt: prompt)?.text
+    }
+
+    /// paragraph と同じ。加えて訳す行の位置（Quartz・グローバル）を返す。
+    static func paragraphWithRects(atQuartz mouse: CGPoint, prompt: Bool) async -> (text: String, rects: [CGRect])? {
         if !CGPreflightScreenCaptureAccess() {
             if prompt && !asked { asked = true; CGRequestScreenCaptureAccess() }
             return nil
@@ -45,7 +50,10 @@ enum OCR {
                 return OCRLine(text: t.string, minX: b.minX * w, minY: (1 - b.maxY) * h,
                                maxX: b.maxX * w, maxY: (1 - b.minY) * h)
             }
-            return groupOCRParagraph(lines: lines, cursorX: mouse.x - rect.minX, cursorY: mouse.y - rect.minY)
+            guard let picked = groupOCRParagraphLines(lines: lines, cursorX: mouse.x - rect.minX, cursorY: mouse.y - rect.minY) else { return nil }
+            let text = picked.map { $0.text.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+            let rects = picked.map { CGRect(x: rect.minX + $0.minX, y: rect.minY + $0.minY, width: $0.maxX - $0.minX, height: $0.maxY - $0.minY) }
+            return (text, rects)
         } catch {
             Log.write("ocr error: \(error.localizedDescription)")
             return nil
