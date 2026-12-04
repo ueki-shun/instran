@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Instran ブリッジ</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         font-family: -apple-system, "Hiragino Sans", "Yu Gothic", sans-serif; background: #f4f4f2; color: #1c1c1e; }
+  @media (prefers-color-scheme: dark) { body { background: #1c1c1e; color: #f4f4f2; } }
+  main { width: min(560px, 88vw); }
+  h1 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 24px; opacity: .6; }
+  #state { font-size: 48px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.2; margin: 0 0 16px; }
+  #detail { font-size: 16px; line-height: 1.6; margin: 0 0 24px; opacity: .8; min-height: 3.2em; }
+  #count { font-size: 14px; opacity: .6; }
+  button { font: inherit; font-size: 20px; font-weight: 600; padding: 16px 32px; border: 0; border-radius: 8px;
+           background: #1c1c1e; color: #fff; cursor: pointer; margin: 0 0 24px; }
+  @media (prefers-color-scheme: dark) { button { background: #f4f4f2; color: #1c1c1e; } }
+  button[hidden] { display: none; }
+  .ok { color: #1a7f37; } .wait { color: #9a6700; } .ng { color: #c62828; }
+  @media (prefers-color-scheme: dark) { .ok { color: #3fb950; } .wait { color: #d29922; } .ng { color: #ff7b72; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Instran ブリッジ（このタブは開いたままにしてください）</h1>
+  <p id="state" class="wait">接続中…</p>
+  <p id="detail"></p>
+  <button id="enable" hidden>有効化（翻訳モデルをダウンロード）</button>
+  <p id="count">処理件数: 0</p>
+</main>
+<script>
+(() => {
+  const PAIRS = [["ja", "en"], ["en", "ja"]];
+  const $ = (id) => document.getElementById(id);
+  const translators = new Map(); // "ja>en" -> Promise<Translator>
+  let handled = 0, running = false, modelReady = false;
+
+  function show(state, cls, detail) {
+    $("state").textContent = state;
+    $("state").className = cls;
+    if (detail !== undefined) $("detail").textContent = detail;
+  }
+  function setCount() { $("count").textContent = "処理件数: " + handled; }
+
+  // バックグラウンドのタブが凍結されないよう Web Lock を保持する
+  try { navigator.locks.request("instran-bridge", () => new Promise(() => {})); } catch (_) {}
+
+  async function availabilities() {
+    const r = [];
+    for (const [s, t] of PAIRS) {
+      r.push(await Translator.availability({ sourceLanguage: s, targetLanguage: t }));
+    }
+    return r;
+  }
+
+  function getTranslator(s, t, withProgress) {
+    const k = s + ">" + t;
+    if (!translators.has(k)) {
+      const p = Translator.create({
+        sourceLanguage: s, targetLanguage: t,
+        monitor(m) {
+          m.addEventListener("downloadprogress", (e) => {
+            show("モデル準備中", "wait", s + " → " + t + " をダウンロード中 " + Math.round(e.loaded * 100) + "%");
+          });
+        },
+      });
+      p.catch(() => translators.delete(k));
+      translators.set(k, p);
+    }
+    return translators.get(k);
+  }
+
+  async function prepare() {
+    if (!("Translator" in self)) {
+      show("非対応", "ng", "このブラウザは Translator API に対応していません（Chrome 138 以降が必要）。");
+      return false;
+    }
+    let av;
+    try { av = await availabilities(); }
+    catch (e) { show("エラー", "ng", String(e)); return false; }
+    if (av.includes("unavailable")) {
+      show("非対応", "ng", "この言語ペアは使えません: " + av.join(", "));
+      return false;
+    }
+    if (av.every((a) => a === "available")) {
+      show("モデル準備中", "wait", "モデルを読み込んでいます…");
+      try { for (const [s, t] of PAIRS) await getTranslator(s, t); }
+      catch (e) { show("エラー", "ng", String(e)); return false; }
+      modelReady = true;
+      return true;
+    }
+    // ダウンロードが必要。create() はユーザー操作が要るのでボタンを出す
+    show("有効化が必要", "wait", "翻訳モデルのダウンロードが必要です。下のボタンを押してください。");
+    $("enable").hidden = false;
+    return new Promise((resolve) => {
+      $("enable").onclick = async () => {
+        $("enable").hidden = true;
+        show("モデル準備中", "wait", "ダウンロードを開始しました…");
+        try { for (const [s, t] of PAIRS) await getTranslator(s, t, true); }
+        catch (e) { show("エラー", "ng", String(e)); $("enable").hidden = false; return; }
+        modelReady = true;
+        resolve(true);
+      };
+    });
+  }
+
+  async function handle(job) {
+    try {
+      const tr = await getTranslator(job.from, job.to);
+      const out = await tr.translate(job.text);
+      await post({ id: job.id, text: out });
+    } catch (e) {
+      await post({ id: job.id, error: String(e && e.message || e) });
+    }
+    handled++; setCount();
+  }
+
+  async function post(obj) {
+    try {
+      await fetch("/result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj) });
+    } catch (_) {}
+  }
+
+  async function loop() {
+    if (running) return; running = true;
+    show("待機中", "ok", "Instran からの翻訳を待っています。");
+    let failures = 0;
+    for (;;) {
+      try {
+        const r = await fetch("/next", { cache: "no-store" });
+        if (failures) { failures = 0; show("待機中", "ok", "Instran からの翻訳を待っています。"); }
+        if (r.status === 200) { handle(await r.json()); }
+      } catch (_) {
+        failures++;
+        show("Instran に接続できません", "ng", "アプリが起動しているか確認してください。再接続を試みています…");
+        await new Promise((res) => setTimeout(res, 1500));
+      }
+    }
+  }
+
+  (async () => {
+    show("接続中…", "wait", "");
+    // モデル準備を待たずにポーリングを始めると結果が返せないので、準備完了後に開始する
+    if (await prepare()) loop();
+  })();
+})();
+</script>
+</body>
+</html>
