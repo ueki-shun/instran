@@ -44,10 +44,14 @@ final class SubtitlePanel: NSPanel {
             .font: NSFont.systemFont(ofSize: CGFloat(ConfigStore.shared.config.subtitleFontSize)), .foregroundColor: NSColor.white, .paragraphStyle: para,
         ])
         label.attributedStringValue = attr
-        let bound = attr.boundingRect(with: NSSize(width: maxWidth - padH * 2, height: .greatestFiniteMagnitude),
-                                      options: [.usesLineFragmentOrigin, .usesFontLeading])
-        let w = min(maxWidth, ceil(bound.width) + padH * 2 + 2)
-        let h = ceil(bound.height) + padV * 2
+        // 文字列の外接矩形ではなく、ラベル（セル）が実際に描くのに要る大きさで測る。
+        // 外接矩形で測るとセルの内側余白のぶん幅が足りず、折り返した2行目が切れていた（12/4 Figmaで実測）
+        let inner = maxWidth - padH * 2
+        let cell = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: inner, height: .greatestFiniteMagnitude))
+            ?? attr.boundingRect(with: NSSize(width: inner, height: .greatestFiniteMagnitude),
+                                 options: [.usesLineFragmentOrigin, .usesFontLeading]).size
+        let w = min(inner, ceil(cell.width)) + padH * 2
+        let h = ceil(cell.height) + padV * 2
         label.frame = NSRect(x: padH, y: padV, width: w - padH * 2, height: h - padV * 2)
 
         let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
