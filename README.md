@@ -79,7 +79,9 @@ If there is nothing to translate, the translate key is passed through to the app
 ## Known limitations
 
 - When there is nothing to translate, the translate key is not passed on to the app, so a message is not sent by mistake. A short notice appears instead. The key is passed on only when the text is already in the other person's language (press again to send) or in a password field.
-- Figma (the desktop app, or figma.com in a browser): while you are editing a text layer or a comment, the selection (or the whole layer) is replaced. On the canvas itself (a selected layer, not in text editing) the selection is only shown as a subtitle. Other non-text-field surfaces behave the same way. Select-all and whole-field replacement happen only in real text fields and Figma text editing.
+- Figma (the desktop app, or figma.com in a browser): while you are editing a text layer or a comment, the selection (or the whole layer) is replaced. On the canvas itself (a selected layer, not in text editing) the selection is only shown as a subtitle. Other non-text-field surfaces behave the same way.
+- Apps whose text fields are not visible to the Accessibility API (web pages in Chrome and other browsers, for example) are handled through the clipboard: Instran copies the field, replaces it only if what was copied is plain text, and does nothing for files, images, design layers or a range of spreadsheet cells.
+- Some kinds of app are handled more carefully. Terminals: selected text is shown as a subtitle and nothing is written. Code editors (Xcode, VS Code and others): only the selection is replaced, never the whole file. Canvas apps (Photoshop, InDesign, Keynote and others): Select All is never sent. Whole-field replacement stops at 4,000 characters; select the part to replace instead.
 - Electron apps and others that do not accept writes through the Accessibility API are handled by paste through the clipboard (the clipboard is restored afterwards).
 - Language detection can be wrong for very short text.
 - Apple engine: on-device translation takes about 0.5 seconds per sentence, and about 1.5 seconds the first time.

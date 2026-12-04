@@ -358,12 +358,18 @@ extension AutoWriter {
         let windowTitle = pid.flatMap { AX.focusedWindowTitle(pid: $0) } ?? ""
         let canvasApp = cfg.canvasEditBundleIds.contains(bid)
             || cfg.canvasEditTitleSuffixes.contains(where: { !$0.isEmpty && windowTitle.contains($0) }) // Chrome は題の後ろにプロフィール名等が付くことがある
-        let inInput = isTextField && !canvasApp
+        // 入力の仕組みが同じ系統ごとの守り（AppSafety.swift）。ターミナルは読むだけ・コードエディタは選んだ所だけ・
+        // Adobe 等のキャンバスは ⌘A を送らない（12/4 本人「だいたいのツールに対応できる手法で」）
+        let kind = appKind(bundleId: bid)
+        let inInput = isTextField && !canvasApp && kind != .terminal
         // Figma は文字の編集中だけフォーカスが AXTextArea になる（キャンバスでは AXGroup）。
         // 編集中の文字をコピーしてもレイヤーと同じ (figmeta) が付くので、コピーの中身では見分けられない（12/4 実測）
         let canvasEditing = canvasApp && role == "AXTextArea"
+        // フォーカスが AX で見えない（Chrome の Web ページ、AX 未対応のアプリ等）。どのアプリでも文字を入力できる所なら使えるよう、
+        // このときはコピーの中身で判断する：文字だけなら置き換え、ファイル・画像・Figma のレイヤーなら何もしない（12/4 本人要望）
+        let axBlind = role.isEmpty && kind != .terminal
         let singleLine = ["AXTextField", "AXSearchField", "AXComboBox"].contains(role)
-        Log.write("translateKey: focus role=\(role.isEmpty ? "none" : role) textField=\(isTextField) clipboardApp=\(clipboardAllowed) canvasApp=\(canvasApp) app=\(bid) titleRead=\(!windowTitle.isEmpty)")
+        Log.write("translateKey: focus role=\(role.isEmpty ? "none" : role) textField=\(isTextField) clipboardApp=\(clipboardAllowed) canvasApp=\(canvasApp) kind=\(kind) app=\(bid) titleRead=\(!windowTitle.isEmpty)")
 
         // 1) 選択の有無
         var probe: Probe = canvasApp ? .unknown : Self.axSelection(focused)
@@ -373,7 +379,9 @@ extension AutoWriter {
         if case .unknown = probe {
             let info = await clipboardCopyInfo(selectAll: false)
             probe = info.map { .text($0.text, viaAX: false) } ?? .none
-            canvasTextSelection = canvasApp && info != nil && (canvasEditing || info?.objectCopy == false) // 編集中の文字か、コメント欄などレイヤーでない文字
+            canvasTextSelection = info != nil && (
+                (canvasApp && (canvasEditing || info?.objectCopy == false)) // 編集中の文字か、コメント欄などレイヤーでない文字
+                || (axBlind && info?.objectCopy == false && info?.grid == false)) // AX で見えないアプリで、選んだのが文字だけ（表のセル範囲は除く）
             Log.write("translateKey: selection probe via clipboard -> \(info == nil ? "none" : "text") canvasText=\(canvasTextSelection)")
         }
         guard gen == generation.value else { Log.write("translateKey: superseded"); return }
@@ -391,6 +399,14 @@ extension AutoWriter {
                     if inInput || canvasTextSelection {
                         let composed = composeReplacement(english: translated, original: sel, mode: cfg.writeMode, singleLine: singleLine)
                         let route = await replaceSelection(el: viaAX ? focused : nil, composed: composed)
+                        // AX で見えないアプリでは、選んだ所が書き換えられない（Web ページの本文など）こともある。
+                        // 貼り付け後もまだ同じ文字が選ばれていれば、置き換わっていない → 字幕で見せる
+                        if axBlind && !canvasEditing, let again = await clipboardCopy(selectAll: false), again == sel {
+                            Log.write("translateKey: branch=selection-native-subtitle (blind paste had no effect)")
+                            await showSubtitle(translated, el: focused, range: selRange)
+                            Log.translation(direction: pair.forward, chars: sel.count, ms: Int(Date().timeIntervalSince(t0) * 1000), path: "key-selection-subtitle")
+                            return
+                        }
                         Log.write("translateKey: branch=selection-native-replace route=\(route)")
                         Log.translation(direction: pair.forward, chars: sel.count, ms: Int(Date().timeIntervalSince(t0) * 1000), path: "key-selection-\(route)")
                     } else {
@@ -428,14 +444,28 @@ extension AutoWriter {
         }
         // AX で中が見えない（ブラウザ版 Figma の Chrome など）ときは、⌘A→⌘C で中身を見て決める。
         // レイヤーがコピーされた（＝キャンバス）なら Esc で全選択を解いて何もしない。コメント欄など文字だけなら置き換える
-        if canvasApp && role.isEmpty {
-            await canvasReplaceAll(gen: gen, pair: pair, cfg: cfg, focused: focused, keyCode: keyCode, flags: flags, t0: t0, rejectObjects: true)
+        if kind == .terminal {
+            Log.write("translateKey: branch=passthrough reason=terminal-no-selection")
+            await showNotice("ターミナルでは、選んだ文を字幕で訳します", el: focused); return
+        }
+        if kind == .codeEditor {
+            Log.write("translateKey: branch=passthrough reason=code-editor-no-selection")
+            await showNotice("コードエディタでは、選んだ所だけ置き換えます", el: focused); return
+        }
+        if axBlind && kind != .creativeCanvas && !cfg.blindSkipBundleIds.contains(bid) {
+            await canvasReplaceAll(gen: gen, pair: pair, cfg: cfg, focused: focused, keyCode: keyCode, flags: flags, t0: t0,
+                                   rejectObjects: true, escapeOnReject: canvasApp)
             return
         }
         guard inInput else { passThrough("no-selection-not-input"); return }
         if let el = focused, let value = AX.string(el, kAXValueAttribute as String) {
             // 自分の言語の段落がひとつも無ければ何もしない（すでに相手の言語ならキーは素通し）
             guard containsNativeParagraph(value, isNative: pair.isNative) else { passThrough("input-has-no-native-language"); return }
+            // 長い文書をまるごと置き換えない（メモ・文書アプリの本文全体など）
+            guard value.count <= cfg.blindMaxChars else {
+                Log.write("translateKey: branch=passthrough reason=all-too-long chars=\(value.count)")
+                await showNotice("長い文はまとめて置き換えません。置き換える所を選んでください", el: focused); return
+            }
             do {
                 let english = try await translateParagraphs(value, shouldTranslate: pair.isNative) {
                     try await TranslationService.shared.translate($0, from: pair.native, to: pair.target)
@@ -459,6 +489,11 @@ extension AutoWriter {
         }
         // AX で全文が読めない → ⌘A→⌘C で読む（inInput 確認済みの入力欄のときだけここに来る）
         guard let all = await clipboardCopy(selectAll: true) else { passThrough("clipboard-all-empty"); return }
+        guard all.count <= cfg.blindMaxChars else {
+            key(kVK_RightArrow, flags: [])
+            Log.write("translateKey: branch=passthrough reason=all-too-long chars=\(all.count)")
+            await showNotice("長い文はまとめて置き換えません。置き換える所を選んでください", el: focused); return
+        }
         guard containsNativeParagraph(all, isNative: pair.isNative) else {
             key(kVK_RightArrow, flags: []) // ⌘A の選択を畳む
             passThrough("clipboard-all-no-native-language"); return
@@ -484,16 +519,28 @@ extension AutoWriter {
 
     /// キャンバスで文字を編集するアプリで、文字の編集中・選択なし → ⌘A→⌘C。
     /// 編集中の ⌘A はその文字だけを選ぶので、貼り付けで置き換える。編集中でなければここには来ない（⌘A で全レイヤーを選ばないため）。
-    fileprivate func canvasReplaceAll(gen: Int, pair: LangPair, cfg: Config, focused: AXUIElement?, keyCode: Int, flags: CGEventFlags, t0: Date, rejectObjects: Bool = false) async {
+    fileprivate func canvasReplaceAll(gen: Int, pair: LangPair, cfg: Config, focused: AXUIElement?, keyCode: Int, flags: CGEventFlags, t0: Date,
+                                      rejectObjects: Bool = false, escapeOnReject: Bool = true) async {
         guard let info = await clipboardCopyInfo(selectAll: true) else {
-            key(rejectObjects ? kVK_Escape : kVK_RightArrow, flags: [])
+            if !rejectObjects { key(kVK_RightArrow, flags: []) } else if escapeOnReject { key(kVK_Escape, flags: []) }
             Log.write("translateKey: branch=passthrough reason=canvas-all-empty")
             await showNotice("翻訳する文が見つかりませんでした", el: focused); return
         }
         if rejectObjects && info.objectCopy {
-            key(kVK_Escape, flags: []) // ⌘A で全レイヤーが選ばれたのを解く
+            if escapeOnReject { key(kVK_Escape, flags: []) } // Figma：⌘A で全レイヤーが選ばれたのを解く
             Log.write("translateKey: branch=passthrough reason=canvas-not-editing-text")
             await showNotice("翻訳する文が見つかりませんでした", el: focused); return
+        }
+        // 入力欄でなく Web ページ全体などを ⌘A で取ってしまったとき（長すぎる）は置き換えない
+        if rejectObjects && info.text.count > cfg.blindMaxChars {
+            Log.write("translateKey: branch=passthrough reason=blind-all-too-long chars=\(info.text.count)")
+            await showNotice("入力欄が見つかりませんでした", el: focused); return
+        }
+        // 表計算のセル範囲（Google スプレッドシート等）をまとめて貼ると列がずれる・全セルを上書きする
+        if info.grid {
+            key(kVK_RightArrow, flags: [])
+            Log.write("translateKey: branch=passthrough reason=blind-all-grid")
+            await showNotice("表は、セルの中の文を選んでから押してください", el: focused); return
         }
         let all = info.text
         guard containsNativeParagraph(all, isNative: pair.isNative) else {
@@ -508,6 +555,11 @@ extension AutoWriter {
             guard gen == generation.value else { Log.write("translateKey: superseded"); return }
             let composed = composeReplacement(english: english, original: all, mode: cfg.writeMode, singleLine: false)
             await pasteString(composed) // ⌘A の選択（編集中の文字全体）がまだ生きている前提
+            // AX で見えないアプリで、入力欄でない所（Web ページの本文など）だった → 貼り付けても変わらず全体が選ばれたまま
+            if rejectObjects, let again = await clipboardCopy(selectAll: false), again == all {
+                Log.write("translateKey: branch=passthrough reason=blind-paste-no-effect")
+                await showNotice("入力欄が見つかりませんでした", el: focused); return
+            }
             Log.write("translateKey: branch=all-replace route=canvas-clipboard")
             Log.translation(direction: pair.forward, chars: all.count, ms: Int(Date().timeIntervalSince(t0) * 1000), path: "key-all-canvas")
         } catch {
@@ -536,7 +588,7 @@ extension AutoWriter {
 
     /// clipboardCopy と同じ。加えて「文字でなくオブジェクト（Figma のレイヤー等）をコピーした」かを返す。
     /// Figma はレイヤーのコピーでも中の文字をプレーンテキストで入れるので、HTML の (figmeta)/(figma) で見分ける。
-    fileprivate func clipboardCopyInfo(selectAll: Bool) async -> (text: String, objectCopy: Bool)? {
+    fileprivate func clipboardCopyInfo(selectAll: Bool) async -> (text: String, objectCopy: Bool, grid: Bool)? {
         let pb = NSPasteboard.general
         let saved = Self.snapshot(pb)
         defer { Self.restore(pb, saved) }
@@ -552,9 +604,14 @@ extension AutoWriter {
         }
         guard pb.changeCount != before, let text = pb.string(forType: .string), !text.isEmpty else { return nil }
         let html = pb.string(forType: .html) ?? ""
-        let objectCopy = html.contains("(figmeta)") || html.contains("(figma)")
-        Log.write("translateKey: clipboard types=\((pb.types ?? []).map(\.rawValue).joined(separator: ",")) object=\(objectCopy)")
-        return (text, objectCopy)
+        let types = Set((pb.types ?? []).map(\.rawValue))
+        let objectTypes: Set<String> = ["public.file-url", "NSFilenamesPboardType", "public.png", "public.tiff", "public.jpeg",
+                                        "com.adobe.pdf", "public.url"]
+        // 文字でなく、ファイル・画像・Figma のレイヤー等をコピーした
+        let objectCopy = html.contains("(figmeta)") || html.contains("(figma)") || !types.isDisjoint(with: objectTypes)
+        let grid = isGridCopy(text: text, html: html)
+        Log.write("translateKey: clipboard types=\((pb.types ?? []).map(\.rawValue).joined(separator: ",")) object=\(objectCopy) grid=\(grid)")
+        return (text, objectCopy, grid)
     }
 
     // MARK: 置換

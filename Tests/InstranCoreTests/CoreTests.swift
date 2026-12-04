@@ -260,3 +260,28 @@ final class ReplacementParagraphTests: XCTestCase {
         XCTAssertEqual(s.components(separatedBy: "（").count - 1, 1)
     }
 }
+
+final class AppSafetyTests: XCTestCase {
+    func testAppKind() {
+        XCTAssertEqual(appKind(bundleId: "com.apple.Terminal"), .terminal)
+        XCTAssertEqual(appKind(bundleId: "com.googlecode.iterm2"), .terminal)
+        XCTAssertEqual(appKind(bundleId: "dev.warp.Warp-Stable"), .terminal)
+        XCTAssertEqual(appKind(bundleId: "com.apple.dt.Xcode"), .codeEditor)
+        XCTAssertEqual(appKind(bundleId: "com.microsoft.VSCode"), .codeEditor)
+        XCTAssertEqual(appKind(bundleId: "com.jetbrains.intellij"), .codeEditor)
+        XCTAssertEqual(appKind(bundleId: "com.adobe.Photoshop"), .creativeCanvas)
+        XCTAssertEqual(appKind(bundleId: "com.adobe.InDesign"), .creativeCanvas)
+        XCTAssertEqual(appKind(bundleId: "com.apple.finder"), .creativeCanvas)
+        XCTAssertEqual(appKind(bundleId: "com.adobe.illustrator"), .other) // 文字の編集中は AXTextField で見える（12/4 実測）
+        XCTAssertEqual(appKind(bundleId: "com.google.Chrome"), .other)
+        XCTAssertEqual(appKind(bundleId: "com.tinyspeck.slackmacgap"), .other)
+        XCTAssertEqual(appKind(bundleId: "com.figma.Desktop"), .other)
+    }
+    func testGrid() {
+        XCTAssertTrue(isGridCopy(text: "a\tb\nc\td", html: ""))
+        XCTAssertTrue(isGridCopy(text: "a\tb", html: "<table><tr><td>a</td><td>b</td></tr></table>"))
+        XCTAssertFalse(isGridCopy(text: "こんにちは\n元気？", html: "<p>こんにちは</p>"))
+        XCTAssertFalse(isGridCopy(text: "本文\n署名", html: "<div>本文</div><table><tr><td>署名</td></tr></table>"))
+        XCTAssertFalse(isGridCopy(text: "a\tb\nふつうの行", html: ""))
+    }
+}

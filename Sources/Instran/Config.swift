@@ -85,6 +85,10 @@ struct Config: Codable, Equatable {
     var canvasEditBundleIds: [String] = ["com.figma.Desktop"]
     /// ウインドウ（ブラウザのタブ）の題がこれで終わるときも canvasEditBundleIds と同じ扱い（ブラウザ版 Figma）
     var canvasEditTitleSuffixes: [String] = ["– Figma", "- Figma"]
+    /// AX で見えないアプリで ⌘A して取れた文字がこれより長ければ、入力欄ではない（Web ページ全体など）とみなして置き換えない
+    var blindMaxChars: Int = 4000
+    /// AX で見えなくても ⌘A を送らないアプリ（Finder は ⌘A で全ファイルを選んでしまう）
+    var blindSkipBundleIds: [String] = ["com.apple.finder"]
     /// true のときだけ v1 の「確定(Return)＋待ち時間で自動翻訳」を動かす
     var autoOnPause: Bool = false
 
@@ -127,6 +131,8 @@ struct Config: Codable, Equatable {
         sendAfterBundleIds = try c.decodeIfPresent([String].self, forKey: .sendAfterBundleIds) ?? d.sendAfterBundleIds
         canvasEditBundleIds = try c.decodeIfPresent([String].self, forKey: .canvasEditBundleIds) ?? d.canvasEditBundleIds
         canvasEditTitleSuffixes = try c.decodeIfPresent([String].self, forKey: .canvasEditTitleSuffixes) ?? d.canvasEditTitleSuffixes
+        blindMaxChars = try c.decodeIfPresent(Int.self, forKey: .blindMaxChars) ?? d.blindMaxChars
+        blindSkipBundleIds = try c.decodeIfPresent([String].self, forKey: .blindSkipBundleIds) ?? d.blindSkipBundleIds
         autoOnPause = try c.decodeIfPresent(Bool.self, forKey: .autoOnPause) ?? d.autoOnPause
         nativeLanguage = try c.decodeIfPresent(String.self, forKey: .nativeLanguage) ?? d.nativeLanguage
         targetLanguage = try c.decodeIfPresent(String.self, forKey: .targetLanguage) ?? d.targetLanguage
